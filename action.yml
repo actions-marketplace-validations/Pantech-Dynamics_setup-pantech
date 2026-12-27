@@ -1,0 +1,65 @@
+name: Setup Pantech CLI
+description: Install the Pantech Dynamics CLI (checksum verified), cache it, add it to PATH and set your API key for later steps.
+author: Pantech Dynamics
+
+branding:
+  icon: cloud
+  color: blue
+
+inputs:
+  version:
+    description: The CLI version to install, such as v0.20.0, or latest.
+    required: false
+    default: latest
+  api-key:
+    description: >-
+      A Pantech API key (PAN_...), from a secret. When set, later steps of the job get it as
+      PANTECH_API_KEY. It is masked in logs and never printed.
+    required: false
+    default: ""
+  cache:
+    description: Cache the downloaded CLI archive between runs. It is verified against SHA256SUMS every time.
+    required: false
+    default: "true"
+
+outputs:
+  version:
+    description: The installed CLI version, such as v0.20.0.
+    value: ${{ steps.resolve.outputs.version }}
+  path:
+    description: The full path of the installed pantech binary.
+    value: ${{ steps.install.outputs.path }}
+  cache-hit:
+    description: Whether the archive came from the cache (true) or was downloaded (false).
+    value: ${{ steps.install.outputs.cache-hit }}
+
+runs:
+  using: composite
+  steps:
+    - name: Find the Pantech CLI version
+      id: resolve
+      shell: bash
+      env:
+        SETUP_PANTECH_VERSION: ${{ inputs.version }}
+      run: '"$GITHUB_ACTION_PATH/scripts/install.sh" resolve'
+
+    - name: Restore the cached Pantech CLI
+      if: inputs.cache == 'true'
+      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: ${{ steps.resolve.outputs.archive }}
+        key: setup-pantech-${{ steps.resolve.outputs.version }}-${{ steps.resolve.outputs.platform }}
+
+    - name: Install the Pantech CLI
+      id: install
+      shell: bash
+      env:
+        SETUP_PANTECH_RESOLVED_VERSION: ${{ steps.resolve.outputs.version }}
+        SETUP_PANTECH_DIR: ${{ steps.resolve.outputs.dir }}
+      run: '"$GITHUB_ACTION_PATH/scripts/install.sh" install'
+
+    - name: Set the Pantech API key
+      shell: bash
+      env:
+        SETUP_PANTECH_API_KEY: ${{ inputs.api-key }}
+      run: '"$GITHUB_ACTION_PATH/scripts/configure.sh"'

@@ -1,0 +1,114 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  schedule:
+    - cron: "23 5 * * *" # catches a CLI release the action cannot install
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  lint:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: shellcheck
+        run: shellcheck -x scripts/*.sh tests/run.sh
+      - name: actionlint
+        env:
+          ACTIONLINT_VERSION: 1.7.12
+          ACTIONLINT_SHA256: 8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8
+        run: |
+          curl -fsSL --proto '=https' -o actionlint.tgz \
+            "https://github.com/rhysd/actionlint/releases/download/v${ACTIONLINT_VERSION}/actionlint_${ACTIONLINT_VERSION}_linux_amd64.tar.gz"
+          echo "${ACTIONLINT_SHA256}  actionlint.tgz" | sha256sum -c -
+          tar -xzf actionlint.tgz actionlint
+          ./actionlint -color
+
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Script tests
+        run: tests/run.sh
+
+  e2e:
+    name: Install (${{ matrix.os }}, ${{ matrix.version }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, ubuntu-24.04-arm, macos-latest, macos-15-intel]
+        version: [latest, v0.20.0]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Set up the Pantech CLI
+        id: setup
+        uses: ./
+        with:
+          version: ${{ matrix.version }}
+      - name: Check it
+        env:
+          WANT: ${{ matrix.version }}
+          GOT: ${{ steps.setup.outputs.version }}
+          BIN: ${{ steps.setup.outputs.path }}
+        run: |
+          set -eu
+          pantech --version
+          [ "$(command -v pantech)" = "$BIN" ]
+          case "$GOT" in v[0-9]*) ;; *) echo "bad version output: $GOT" >&2; exit 1 ;; esac
+          if [ "$WANT" != latest ]; then [ "$GOT" = "$WANT" ]; fi
+          [ -z "${PANTECH_API_KEY:-}" ]
+      - name: Install again (cached archive)
+        id: again
+        uses: ./
+        with:
+          version: ${{ steps.setup.outputs.version }}
+      - name: Check the second install
+        env:
+          HIT: ${{ steps.again.outputs.cache-hit }}
+        run: |
+          pantech --version
+          [ "$HIT" = true ]
+
+  api-key:
+    # Uses a read-only key kept as a repository secret, so it never runs for pull requests from forks.
+    if: github.event_name != 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Set up the Pantech CLI with a key
+        id: setup
+        uses: ./
+        with:
+          api-key: ${{ secrets.PANTECH_CI_READ_KEY }}
+      - name: Use the key
+        env:
+          HAS_KEY: ${{ secrets.PANTECH_CI_READ_KEY != '' }}
+        run: |
+          if [ "$HAS_KEY" != true ]; then echo "PANTECH_CI_READ_KEY is not set; skipping"; exit 0; fi
+          [ "$PANTECH_NO_KEYRING" = 1 ]
+          pantech auth status
